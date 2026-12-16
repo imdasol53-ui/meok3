@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>카드보드 현실 합성 뷰어</title>
+<style>
+:root{--bg:#101416;--panel:rgba(18,23,26,.9);--line:rgba(255,255,255,.16);--fg:#eef2f3;--mut:#a9b6ba;--acc:#ffd24a;--acc-fg:#1b1500;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,"Noto Sans KR",sans-serif;overflow:hidden;overscroll-behavior:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
+button{font:inherit;color:var(--fg);background:rgba(255,255,255,.1);border:1px solid var(--line);border-radius:9px;padding:8px 10px;min-height:38px;touch-action:manipulation}
+button:active{background:rgba(255,255,255,.22)}
+button.main{background:var(--acc);color:var(--acc-fg);border-color:var(--acc);font-weight:700}
+button.on{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
+#intro{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));overflow:auto;z-index:20}
+#intro .box{max-width:520px;width:100%}
+h1{font-size:19px;margin:0 0 8px}
+ol{padding-left:20px;margin:8px 0 14px;color:var(--mut)} li{margin:3px 0}
+#status{color:var(--mut);margin:8px 0 0;overflow-wrap:anywhere}
+#panel{position:fixed;top:0;right:0;bottom:0;width:min(290px,60vw);background:var(--panel);border-left:1px solid var(--line);padding:max(8px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) 10px;overflow-y:auto;z-index:10;backdrop-filter:blur(6px)}
+.row{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:0 0 8px}
+.lab{color:var(--mut);font-size:12px;min-width:46px}
+input[type=range]{flex:1;min-width:90px;accent-color:var(--acc)}
+.val{font-size:12px;color:var(--mut);min-width:40px;text-align:right}
+.hide{display:none!important}
+#snd .it,.it{border:1px solid var(--line);border-radius:9px;padding:7px;margin:0 0 8px}
+.it .nm{font-size:12px;color:var(--fg);margin:0 0 5px;overflow-wrap:anywhere}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:7px 12px;z-index:15;max-width:80vw;text-align:center}
+</style>
+</head>
+<body>
+<video id="video" playsinline muted autoplay></video>
+<canvas id="gl"></canvas>
+
+<div id="intro"><div class="box">
+  <h1>카드보드 현실 합성 뷰어</h1>
+  <p style="margin:0;color:var(--mut)">후면 카메라 화면 위에 3D 배경을 겹쳐서, 카드보드에 끼우고 고개를 돌려 볼 수 있어요. 안드로이드 크롬 기준이에요.</p>
+  <ol>
+    <li>아래 "모델 고르기"에서 .glb 파일을 선택해요(폰 저장소).</li>
+    <li>"시작"을 누르고 카메라 권한을 허용해요. 화면이 가로로 바뀌어요.</li>
+    <li>실제로 서서 화단 쪽을 보고 "정면 맞추기"를 눌러요.</li>
+    <li>투명도를 낮춰 실제 건물과 겹치게 위치와 방향을 맞춰요.</li>
+    <li>"카드보드 모드"를 누르고 폰을 카드보드에 끼워요. 화면을 한 번 누르면 설정으로 돌아와요.</li>
+  </ol>
+  <div class="row">
+    <button id="pick">모델 고르기 (.glb)</button>
+    <button id="start" class="main" disabled>시작</button>
+  </div>
+  <input id="file" type="file" accept=".glb,.gltf,model/gltf-binary" class="hide">
+  <p id="status">모델을 확인하는 중…</p>
+</div></div>
+
+<div id="panel" class="hide">
+  <div class="row"><button id="recenter" class="main" style="flex:1">정면 맞추기</button></div>
+  <div class="row"><span class="lab">방향</span>
+    <button data-yaw="-10">↺10</button><button data-yaw="-1">↺1</button><button data-yaw="1">↻1</button><button data-yaw="10">↻10</button></div>
+  <div class="row"><span class="lab">위치</span>
+    <button data-mv="l">←</button><button data-mv="r">→</button><button data-mv="f">↑</button><button data-mv="b">↓</button>
+    <button id="step">0.5m</button></div>
+  <div class="row"><span class="lab">눈높이</span>
+    <button data-h="-0.05">−5cm</button><button data-h="0.05">+5cm</button><span id="hv" class="val"></span></div>
+  <div class="row"><span class="lab">크기</span>
+    <button data-s="0.98">−2%</button><button data-s="1.02">+2%</button><span id="sv" class="val"></span></div>
+  <div class="row"><span class="lab">투명도</span><input id="op" type="range" min="10" max="100" value="60"></div>
+  <div class="row"><span class="lab">시야각</span><input id="fov" type="range" min="30" max="80" value="43"><span id="fv" class="val"></span></div>
+  <div class="row"><span class="lab">입체감</span><input id="ipd" type="range" min="0" max="8" step="0.5" value="6"><span id="iv" class="val"></span></div>
+  <div class="row"><span class="lab">화면 크기</span><input id="vsz" type="range" min="50" max="100" value="85"><span id="vszv" class="val"></span></div>
+  <div class="row"><span class="lab">눈 간격</span><input id="vsh" type="range" min="-10" max="25" value="6"><span id="vshv" class="val"></span></div>
+  <div class="it">
+    <div class="nm">지나가는 차</div>
+    <div class="row"><button id="carpick">차 모델</button><button id="carsnd">차 소리</button><button id="carnow">지금 보내기</button></div>
+    <div class="row"><span class="lab">간격</span><input id="cgap" type="range" min="8" max="120" value="30"><span id="cgv" class="val"></span></div>
+    <div class="row"><span class="lab">속도</span><input id="ckm" type="range" min="10" max="80" value="30"><span id="ckv" class="val"></span></div>
+    <div class="row"><button id="prev">경로 방향 반대</button><button id="cflip">차 앞뒤 반대</button></div>
+    <div class="row"><span class="lab">경로</span><button data-px="-1">X−</button><button data-px="1">X+</button><button data-pz="-1">Z−</button><button data-pz="1">Z+</button></div>
+    <div id="pinfo" class="nm" style="margin:0"></div>
+  </div>
+  <input id="cfile" type="file" accept=".glb,.gltf" class="hide">
+  <input id="csfile" type="file" accept="audio/*,video/*" class="hide">
+  <div class="row"><span class="lab">밝기</span><input id="lum" type="range" min="30" max="200" value="100"><span id="lv" class="val"></span></div>
+  <div class="row"><span class="lab">음량</span><input id="vol" type="range" min="0" max="100" value="80"></div>
+  <div class="row"><button id="addsnd" style="flex:1">+ 소리 추가 (입체음향)</button></div>
+  <div id="sounds"></div>
+  <input id="afile" type="file" accept="audio/*,video/*" class="hide">
+  <div id="diag" style="font-size:12px;color:var(--mut);margin:0 0 8px;overflow-wrap:anywhere"></div>
+  <div class="row"><button id="camretry">카메라 다시 켜기</button><button id="fsx">전체화면 끄기</button></div>
+  <div class="row"><button id="vr" class="main" style="flex:1">카드보드 모드</button></div>
+  <div class="row"><button id="pick2">모델 바꾸기</button><button id="reset">설정 초기화</button></div>
+</div>
+<div id="toast" class="hide"></div>
+
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const canvas = $('#gl'), video = $('#video'), statusEl = $('#status');
+const D2R = Math.PI / 180;
+
+/* ---------- 저장되는 설정 ---------- */
+const DEF = {fine:0, px:0, pz:0, h:1.5, scale:1, op:60, fov:43, ipd:6, lum:100, vol:80, vsz:85, vsh:6, carGap:30, carKmh:30, pathx:0, pathz:0, carFlip:false, pathRev2:true};
+let S = {...DEF};
+try { Object.assign(S, JSON.parse(localStorage.getItem('vrcfg') || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem('vrcfg', JSON.stringify(S)); } catch (e) {} };
+let baseYaw = 0;   // 정면 맞추기로 정해지는 값(저장하지 않음: 세션마다 다시 맞춤)
+
+/* ---------- three 기본 ---------- */
+const renderer = new THREE.WebGLRenderer({canvas, antialias:false, alpha:false, powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.autoClear = false;
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x222a2e);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f86, 1.2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const hemi = scene.children[0];
+const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(30, 60, 25); scene.add(sun);
+const world = new THREE.Group(); scene.add(world);
+const cam = new THREE.PerspectiveCamera(60, 1, 0.05, 800);
+
+const vtex = new THREE.VideoTexture(video); vtex.colorSpace = THREE.SRGBColorSpace;
+vtex.minFilter = THREE.LinearFilter; vtex.generateMipmaps = false;
+let camOn = false;
+
+/* ---------- 모델 ---------- */
+const mats = new Map(); let model = null;
+function setStatus(t){ statusEl.textContent = t; }
+function loadModel(url, label){
+  setStatus('모델을 불러오는 중… 0%');
+  return new Promise((ok, no) => new GLTFLoader().load(url, g => {
+    if (model){ world.remove(model); model.traverse(o => { if (o.isMesh){ o.geometry.dispose(); } }); mats.clear(); }
+    model = g.scene; world.add(model);
+    model.traverse(o => { if (o.isMesh){ o.frustumCulled = true; (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { if (!mats.has(m)) mats.set(m, {t:m.transparent, w:m.depthWrite}); }); } });
+    extractPath(); applyOpacity(); setStatus('모델 준비 완료: ' + label); $('#start').disabled = false; ok();
+  }, e => { if (e.total) setStatus('모델을 불러오는 중… ' + Math.round(e.loaded / e.total * 100) + '%'); }, err => { console.error(err); setStatus('모델을 열지 못했어요. .glb 파일을 직접 골라 주세요.'); no(err); }));
+}
+function applyOpacity(){
+  const op = S.op / 100;
+  mats.forEach((o, m) => { m.transparent = op < 1 ? true : o.t; m.opacity = op; m.depthWrite = op < 1 ? false : o.w; m.needsUpdate = true; });
+}
+$('#pick').onclick = $('#pick2').onclick = () => $('#file').click();
+let objUrl = null;
+$('#file').onchange = e => { const f = e.target.files[0]; if (!f) return; if (objUrl) URL.revokeObjectURL(objUrl); objUrl = URL.createObjectURL(f); loadModel(objUrl, f.name).catch(() => {}); };
+loadModel('model/space.glb', 'model/space.glb').catch(() => setStatus('"모델 고르기"로 .glb 파일을 선택해 주세요.'));
+
+/* ---------- 시선(자이로) ---------- */
+const qDev = new THREE.Quaternion(), qYaw = new THREE.Quaternion(), qAll = new THREE.Quaternion();
+const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)), q0 = new THREE.Quaternion(), eul = new THREE.Euler(), zee = new THREE.Vector3(0, 0, 1);
+let gyro = false, sensorKind = '없음', evCount = 0, orient = null, lookYaw = 0, lookPitch = 0;
+function screenAngle(){ return ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * D2R; }
+function onOrient(e){
+  if (e.alpha == null || sensorKind === '센서API') return; gyro = true; sensorKind = 'deviceorientation'; evCount++;
+  eul.set(e.beta * D2R, e.alpha * D2R, -e.gamma * D2R, 'YXZ'); qDev.setFromEuler(eul);
+  qDev.multiply(q1); qDev.multiply(q0.setFromAxisAngle(zee, -screenAngle()));
+}
+function startSensorFallback(){
+  if (gyro) return;
+  try {
+    const sen = new RelativeOrientationSensor({frequency:60, referenceFrame:'screen'});
+    sen.addEventListener('reading', () => { gyro = true; sensorKind = '센서API'; const a = sen.quaternion; qDev.copy(q1).multiply(new THREE.Quaternion(a[0], a[1], a[2], a[3])); });
+    sen.addEventListener('error', e => { sensorKind = '오류: ' + (e.error && e.error.name); });
+    sen.start();
+  } catch (e) { sensorKind = '지원 안 됨(' + (e.name || '') + ')'; }
+}
+function forwardYaw(q){ const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q); return Math.atan2(-f.x, -f.z); }
+function currentQ(){
+  if (!gyro){ eul.set(lookPitch, lookYaw, 0, 'YXZ'); qDev.setFromEuler(eul); }
+  qYaw.setFromAxisAngle(new THREE.Vector3(0, 1, 0), baseYaw + S.fine * D2R);
+  return qAll.copy(qYaw).multiply(qDev);
+}
+// 화면을 끌어서 보는 대체 조작(자이로가 없을 때)
+let drag = null;
+canvas.addEventListener('pointerdown', e => { drag = {x:e.clientX, y:e.clientY, moved:false}; });
+canvas.addEventListener('pointermove', e => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 6) drag.moved = true; if (!gyro){ lookYaw += dx * 0.005; lookPitch = Math.max(-1.4, Math.min(1.4, lookPitch + dy * 0.005)); } drag.x = e.clientX; drag.y = e.clientY; });
+canvas.addEventListener('pointerup', () => { const was = drag; drag = null; if (was && !was.moved && started && stereo) setStereo(false); });
+
+$('#recenter').onclick = () => {
+  const raw = forwardYaw(qDev); baseYaw = -raw;  // 현재 시선이 모델의 -Z가 되도록
+  S.fine = 0; syncUI(); save(); toast('지금 보는 방향이 모델 정면(−Z)이 됐어요');
+};
+
+/* ---------- 입체음향 (Web Audio, HRTF) ---------- */
+let ac = null, master = null; const sources = [];
+function ensureAudio(){
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  master = ac.createGain(); master.gain.value = S.vol / 100; master.connect(ac.destination);
+}
+function placeAhead(p, d){ const f = new THREE.Vector3(0, 0, -1).applyQuaternion(currentQ()); f.y = 0; if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize(); p.set(S.px + f.x * d, S.h, S.pz + f.z * d); }
+$('#addsnd').onclick = () => { ensureAudio(); $('#afile').click(); };
+$('#afile').onchange = e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return; ensureAudio();
+  const el = new Audio(URL.createObjectURL(f)); el.loop = true; el.crossOrigin = 'anonymous';
+  const src = ac.createMediaElementSource(el);
+  const pan = ac.createPanner(); pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse'; pan.refDistance = 3; pan.rolloffFactor = 1; pan.maxDistance = 400;
+  const g = ac.createGain();
+  const o = {name:f.name, el, src, pan, g, pos:new THREE.Vector3(), spatial:true, vol:1};
+  placeAhead(o.pos, 5); route(o); sources.push(o);
+  el.play().catch(() => toast('▶를 눌러 재생해 주세요')); drawSounds();
+};
+function route(o){ o.src.disconnect(); o.pan.disconnect(); o.g.disconnect(); if (o.spatial){ o.src.connect(o.pan); o.pan.connect(o.g); } else o.src.connect(o.g); o.g.connect(master); o.g.gain.value = o.vol; }
+function drawSounds(){
+  const box = $('#sounds'); box.textContent = '';
+  sources.forEach((o, i) => {
+    const d = document.createElement('div'); d.className = 'it';
+    const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = o.name; d.appendChild(nm);
+    const row = (...els) => { const r = document.createElement('div'); r.className = 'row'; els.forEach(x => r.appendChild(x)); d.appendChild(r); return r; };
+    const btn = (t, fn, cls) => { const b = document.createElement('button'); b.textContent = t; if (cls) b.className = cls; b.onclick = fn; return b; };
+    row(btn(o.el.paused ? '▶' : '⏸', () => { o.el.paused ? o.el.play() : o.el.pause(); drawSounds(); }),
+        btn(o.spatial ? '입체: 켬' : '입체: 끔', () => { o.spatial = !o.spatial; route(o); drawSounds(); }, o.spatial ? 'on' : ''),
+        btn('삭제', () => { o.el.pause(); o.src.disconnect(); o.pan.disconnect(); o.g.disconnect(); sources.splice(sources.indexOf(o), 1); drawSounds(); }));
+    if (o.spatial){
+      row(btn('여기로(앞 5m)', () => { placeAhead(o.pos, 5); }),
+          btn('←', () => mvSrc(o, 'l')), btn('→', () => mvSrc(o, 'r')), btn('↑', () => mvSrc(o, 'f')), btn('↓', () => mvSrc(o, 'b')),
+          btn('높↑', () => { o.pos.y += stepM; }), btn('높↓', () => { o.pos.y -= stepM; }));
+    }
+    const r = document.createElement('input'); r.type = 'range'; r.min = 0; r.max = 150; r.value = o.vol * 100; r.oninput = () => { o.vol = r.value / 100; o.g.gain.value = o.vol; };
+    row(r); box.appendChild(d);
+  });
+}
+function mvSrc(o, k){
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(currentQ()); f.y = 0; f.normalize();
+  const r = new THREE.Vector3(-f.z, 0, f.x), v = k === 'f' ? f : k === 'b' ? f.negate() : k === 'r' ? r : r.negate();
+  o.pos.addScaledVector(v, stepM);
+}
+const _f = new THREE.Vector3(), _u = new THREE.Vector3();
+function updateListener(q){
+  if (!ac) return;
+  const L = ac.listener; _f.set(0, 0, -1).applyQuaternion(q); _u.set(0, 1, 0).applyQuaternion(q);
+  if (L.positionX){ L.positionX.value = S.px; L.positionY.value = S.h; L.positionZ.value = S.pz; L.forwardX.value = _f.x; L.forwardY.value = _f.y; L.forwardZ.value = _f.z; L.upX.value = _u.x; L.upY.value = _u.y; L.upZ.value = _u.z; }
+  else { L.setPosition(S.px, S.h, S.pz); L.setOrientation(_f.x, _f.y, _f.z, _u.x, _u.y, _u.z); }
+  sources.forEach(o => { if (o.pan.positionX){ o.pan.positionX.value = o.pos.x; o.pan.positionY.value = o.pos.y; o.pan.positionZ.value = o.pos.z; } else o.pan.setPosition(o.pos.x, o.pos.y, o.pos.z); });
+}
+
+/* ---------- 설정 UI ---------- */
+let stepM = 0.5;
+function syncUI(){
+  $('#hv').textContent = S.h.toFixed(2) + 'm'; $('#sv').textContent = (S.scale * 100).toFixed(0) + '%';
+  $('#fv').textContent = S.fov + '°'; $('#iv').textContent = S.ipd + 'cm';
+  $('#op').value = S.op; $('#fov').value = S.fov; $('#ipd').value = S.ipd;
+  world.scale.setScalar(S.scale);
+  $('#vsz').value = S.vsz; $('#vszv').textContent = S.vsz + '%'; $('#vsh').value = S.vsh; $('#vshv').textContent = S.vsh + '%';
+  $('#lum').value = S.lum; $('#lv').textContent = S.lum + '%'; $('#vol').value = S.vol;
+  renderer.toneMappingExposure = S.lum / 100; if (master) master.gain.value = S.vol / 100;
+}
+$$('[data-yaw]').forEach(b => b.onclick = () => { S.fine += +b.dataset.yaw; save(); });
+$$('[data-h]').forEach(b => b.onclick = () => { S.h = Math.max(0.3, S.h + +b.dataset.h); syncUI(); save(); });
+$$('[data-s]').forEach(b => b.onclick = () => { S.scale = Math.max(0.2, S.scale * +b.dataset.s); syncUI(); save(); });
+$$('[data-mv]').forEach(b => b.onclick = () => {
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(currentQ()); f.y = 0; if (f.lengthSq() < 1e-6) return; f.normalize();
+  const r = new THREE.Vector3(-f.z, 0, f.x), k = b.dataset.mv;
+  const v = k === 'f' ? f : k === 'b' ? f.negate() : k === 'r' ? r : r.negate();
+  S.px += v.x * stepM; S.pz += v.z * stepM; save();
+});
+$('#step').onclick = e => { stepM = stepM === 0.5 ? 0.1 : stepM === 0.1 ? 2 : 0.5; e.target.textContent = stepM + 'm'; };
+$('#vsz').oninput = e => { S.vsz = +e.target.value; syncUI(); save(); };
+$('#vsh').oninput = e => { S.vsh = +e.target.value; syncUI(); save(); };
+$('#lum').oninput = e => { S.lum = +e.target.value; syncUI(); save(); };
+$('#vol').oninput = e => { S.vol = +e.target.value; syncUI(); save(); };
+$('#op').oninput = e => { S.op = +e.target.value; applyOpacity(); save(); };
+$('#fov').oninput = e => { S.fov = +e.target.value; syncUI(); save(); };
+$('#ipd').oninput = e => { S.ipd = +e.target.value; syncUI(); save(); };
+$('#reset').onclick = () => { S = {...DEF}; baseYaw = 0; applyOpacity(); syncUI(); save(); toast('설정을 처음 값으로 돌렸어요'); };
+let toastT = 0;
+function toast(t){ const el = $('#toast'); el.textContent = t; el.classList.remove('hide'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.add('hide'), 2200); }
+syncUI();
+
+/* ---------- 시작: 전체화면, 가로 고정, 카메라, 센서 ---------- */
+let started = false, stereo = false;
+$('#start').onclick = async () => {
+  try { await document.documentElement.requestFullscreen({navigationUI:'hide'}); } catch (e) {}
+  try { await screen.orientation.lock('landscape'); } catch (e) {}
+  try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch (e) {}
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) { const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') toast('센서 권한이 없어서 화면을 끌어서 봐야 해요'); }
+  } catch (e) {}
+  addEventListener('deviceorientation', onOrient, true);
+  setTimeout(startSensorFallback, 1200);
+  $('#intro').classList.add('hide'); $('#panel').classList.remove('hide'); started = true;
+  await new Promise(r => setTimeout(r, 400));
+  await startCamera();
+  setTimeout(() => { if (!gyro) toast('센서 값이 없어요. 화면을 끌어서 둘러보세요'); }, 1500);
+};
+let camState = '꺼짐';
+async function startCamera(){
+  camState = '요청 중…';
+  if (!window.isSecureContext || !navigator.mediaDevices) { camOn = false; camState = '실패: 보안 연결(https 또는 localhost)이 아니라서 카메라와 센서를 쓸 수 없어요. 현재 주소: ' + location.origin; return; }
+  try {
+    if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
+    const stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720}}});
+    video.srcObject = stream; await video.play(); scene.background = vtex; camOn = true; camState = '작동 ' + video.videoWidth + '×' + video.videoHeight;
+  } catch (e) {
+    camOn = false; scene.background = new THREE.Color(0x222a2e);
+    const why = {NotAllowedError:'권한이 막혀 있어요(사이트 설정에서 카메라 허용)', NotFoundError:'카메라를 찾지 못했어요', NotReadableError:'다른 앱이 카메라를 쓰는 중이에요', SecurityError:'보안 연결(https)이 아니에요'}[e.name] || (e.message || '');
+    camState = '실패: ' + e.name + ' - ' + why;
+  }
+}
+$('#camretry').onclick = startCamera;
+$('#fsx').onclick = async () => { try { if (document.fullscreenElement) { await document.exitFullscreen(); toast('주소창이 보이면 왼쪽 아이콘 → 권한에서 카메라·모션 센서를 허용하세요'); } else await document.documentElement.requestFullscreen(); } catch (e) {} };
+setInterval(() => { const d = $('#diag'); if (d) d.textContent = '센서: ' + sensorKind + (gyro ? '' : ' (고개를 돌려도 안 움직이면 모션 센서 권한을 확인하세요)') + ' / 카메라: ' + camState; }, 600);
+function setStereo(on){
+  stereo = on; $('#panel').classList.toggle('hide', on);
+  if (on) toast('화면을 한 번 누르면 설정으로 돌아와요');
+  resize();
+}
+$('#vr').onclick = () => setStereo(true);
+
+
+/* ---------- 지나가는 차 ---------- */
+let carRoot = null, carInner = null, pathPts = null, pathLen = 0, pathSrc = '기본 임시 경로', carActive = false, carS = 0, nextCar = 5, carDir = new THREE.Vector3(0, 0, 1);
+let carAudio = null;
+function buildPath(pts, src){
+  const out = [];
+  pts.forEach(p => { if (!out.length || out[out.length - 1].distanceTo(p) > 0.05) out.push(p); });
+  if (out.length < 2) return false;
+  let cum = 0; out.forEach((p, i) => { if (i) cum += p.distanceTo(out[i - 1]); p.userData = {s:cum}; });
+  pathPts = out; pathLen = cum; pathSrc = src; return true;
+}
+function extractPath(){
+  pathPts = null; if (!model) return;
+  // 1) Path_1, Path_2 … 처럼 번호가 붙은 빈 오브젝트(Empty): 번호 순서대로 이은 선
+  model.updateMatrixWorld(true);
+  const pe = []; model.traverse(o => { const m = /^path[_.\s-]*(\d+)/i.exec(o.name) || (/^empty(?:\.(\d+))?$/i.test(o.name) ? [0, (/\.(\d+)$/.exec(o.name) || [0, 0])[1]] : null); if (m && !(o.geometry && o.geometry.attributes && o.geometry.attributes.position && o.geometry.attributes.position.count > 8)) pe.push({n:+m[1], p:o.getWorldPosition(new THREE.Vector3())}); });
+  if (pe.length >= 2){ pe.sort((x, y) => x.n - y.n); if (buildPath(pe.map(x => x.p), '빈 오브젝트 ' + pe.length + '개 점')) { updatePinfo(); return; } }
+  // 2) Path 이름의 메쉬(꼭짓점 순서대로)
+  let node = null; model.traverse(o => { if (!node && /^path/i.test(o.name) && o.geometry) node = o; });
+  if (node){
+    const pts = [], v = new THREE.Vector3(); model.updateMatrixWorld(true);
+    node.traverse(o => { if (o.geometry && o.geometry.attributes.position){ const a = o.geometry.attributes.position; for (let i = 0; i < a.count; i++) pts.push(v.fromBufferAttribute(a, i).applyMatrix4(o.matrixWorld).clone()); o.visible = false; } });
+    if (buildPath(pts, '모델의 ' + node.name)) { updatePinfo(); return; }
+  }
+  buildPath([new THREE.Vector3(-60, 0, 11), new THREE.Vector3(60, 0, 11)], '기본 임시 경로(모델에 Path 메쉬 없음)'); updatePinfo();
+}
+function updatePinfo(){ const e = $('#pinfo'); if (e) e.textContent = '경로: ' + pathSrc + (pathLen ? ' · 길이 ' + pathLen.toFixed(0) + 'm' : '') + (carRoot ? '' : ' · 차 모델 없음'); }
+function pathAt(s){
+  const P = pathPts; if (!P) return null; if (S.pathRev2) s = pathLen - s;
+  let i = 1; while (i < P.length - 1 && P[i].userData.s < s) i++;
+  const a = P[i - 1], b = P[i], t = Math.max(0, Math.min(1, (s - a.userData.s) / Math.max(1e-6, b.userData.s - a.userData.s)));
+  const pos = a.clone().lerp(b, t), dir = b.clone().sub(a); if (S.pathRev2) dir.negate(); dir.y = 0;
+  return {pos, dir: dir.lengthSq() > 1e-9 ? dir.normalize() : null};
+}
+function loadCar(url, label){
+  new GLTFLoader().load(url, g => {
+    if (carRoot) world.remove(carRoot);
+    const m = g.scene; m.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(m), size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+    const wrap = new THREE.Group(); wrap.add(m); m.position.set(-c.x, -box.min.y, -c.z);   // 바닥 중앙을 원점으로
+    const len = Math.max(size.x, size.z), k = 4.8 / len;                                    // 길이 4.8m로 맞춤
+    carInner = new THREE.Group(); carInner.add(wrap); carInner.scale.setScalar(k);
+    if (size.x > size.z) carInner.rotation.y = -Math.PI / 2;                              // 긴 축을 +Z로
+    carRoot = new THREE.Group(); carRoot.add(carInner); carRoot.visible = false; world.add(carRoot);
+    applyFlip(); updatePinfo(); toast('차 모델을 불러왔어요 (' + label + ')');
+  }, undefined, e => { console.error(e); });
+}
+function applyFlip(){ if (carInner) carInner.userData.flip = S.carFlip; }
+function spawnCar(){ if (!carRoot || !pathPts) return; carActive = true; carS = 0; carRoot.visible = true; if (carAudio){ carAudio.el.play().catch(() => {}); } }
+function endCar(){ carActive = false; if (carRoot) carRoot.visible = false; if (carAudio) carAudio.el.pause(); nextCar = S.carGap * (0.8 + Math.random() * 0.4); }
+function updateCar(dt){
+  if (!carRoot) return;
+  if (!carActive){ nextCar -= dt; if (nextCar <= 0) spawnCar(); return; }
+  carS += S.carKmh / 3.6 * dt;
+  if (carS >= pathLen){ endCar(); return; }
+  const r = pathAt(carS); if (!r) return;
+  carRoot.position.set(r.pos.x + S.pathx, r.pos.y, r.pos.z + S.pathz);
+  if (r.dir) carRoot.rotation.y = Math.atan2(r.dir.x, r.dir.z) + (S.carFlip ? Math.PI : 0);
+  if (carAudio && carAudio.pan.positionX){ carAudio.pan.positionX.value = carRoot.position.x; carAudio.pan.positionY.value = carRoot.position.y + 1; carAudio.pan.positionZ.value = carRoot.position.z; }
+}
+$('#carpick').onclick = () => $('#cfile').click();
+$('#cfile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadCar(URL.createObjectURL(f), f.name); };
+$('#carsnd').onclick = () => { ensureAudio(); $('#csfile').click(); };
+$('#csfile').onchange = e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return; ensureAudio();
+  if (carAudio){ carAudio.el.pause(); carAudio.src.disconnect(); carAudio.pan.disconnect(); }
+  const el = new Audio(URL.createObjectURL(f)); el.loop = true;
+  const src = ac.createMediaElementSource(el), pan = ac.createPanner(); pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse'; pan.refDistance = 4; pan.rolloffFactor = 1.2; pan.maxDistance = 500;
+  src.connect(pan); pan.connect(master); carAudio = {el, src, pan}; toast('차 소리를 연결했어요: ' + f.name);
+  if (carActive) el.play().catch(() => {});
+};
+$('#carnow').onclick = () => { if (!carRoot) { toast('차 모델을 먼저 불러오세요'); return; } if (carActive) endCar(); spawnCar(); };
+$('#cgap').oninput = e => { S.carGap = +e.target.value; syncCar(); save(); };
+$('#ckm').oninput = e => { S.carKmh = +e.target.value; syncCar(); save(); };
+$('#prev').onclick = () => { S.pathRev2 = !S.pathRev2; save(); toast('경로 방향: ' + (S.pathRev2 ? '반대' : '원래')); };
+$('#cflip').onclick = () => { S.carFlip = !S.carFlip; save(); toast('차 앞뒤를 바꿨어요'); };
+$$('[data-px]').forEach(b => b.onclick = () => { S.pathx += +b.dataset.px * stepM; save(); });
+$$('[data-pz]').forEach(b => b.onclick = () => { S.pathz += +b.dataset.pz * stepM; save(); });
+function syncCar(){ $('#cgv').textContent = S.carGap + '초'; $('#ckv').textContent = S.carKmh + 'km/h'; $('#cgap').value = S.carGap; $('#ckm').value = S.carKmh; }
+syncCar(); loadCar('model/car.glb', 'model/car.glb');
+let lastT = performance.now();
+
+/* ---------- 그리기 ---------- */
+let W = 0, H = 0;
+function resize(){ W = innerWidth; H = innerHeight; renderer.setSize(W, H, false); }
+addEventListener('resize', resize); screen.orientation && screen.orientation.addEventListener('change', () => setTimeout(resize, 200)); resize();
+
+function fitVideo(ea){   // 카메라 영상을 화면비에 맞게 자르고, 가상 카메라의 시야각을 영상과 맞춘다
+  const vw = video.videoWidth || 16, vh = video.videoHeight || 9, va = vw / vh;
+  let rx = 1, ry = 1;
+  if (va > ea) rx = ea / va; else ry = va / ea;
+  vtex.center.set(.5, .5); vtex.repeat.set(rx, ry); vtex.offset.set(0, 0);
+  const t = Math.tan(S.fov * D2R / 2) * ry;
+  return 2 * Math.atan(t) / D2R;
+}
+const right = new THREE.Vector3();
+function drawEye(x, y, w, h, side){
+  const ea = w / h;
+  if (camOn) cam.fov = fitVideo(ea); else cam.fov = S.fov;
+  cam.aspect = ea; cam.updateProjectionMatrix();
+  const q = currentQ(); cam.quaternion.copy(q); updateListener(q);
+  right.set(1, 0, 0).applyQuaternion(q);
+  cam.position.set(S.px, S.h, S.pz).addScaledVector(right, side * S.ipd / 200);
+  renderer.setViewport(x, y, w, h); renderer.setScissor(x, y, w, h); renderer.clear();
+  renderer.render(scene, cam);
+}
+renderer.setScissorTest(true);
+renderer.setAnimationLoop(() => {
+  const nowT = performance.now(), dt = Math.min(0.1, (nowT - lastT) / 1000); lastT = nowT; updateCar(dt);
+  if (stereo){
+    const half = W / 2, w = half * S.vsz / 100, h = H * S.vsz / 100, y = (H - h) / 2, sh = half * S.vsh / 100;
+    renderer.setScissor(0, 0, W, H); renderer.setViewport(0, 0, W, H); renderer.setClearColor(0x000000, 1); renderer.clear();
+    drawEye(half / 2 + sh - w / 2, y, w, h, -1);
+    drawEye(half + half / 2 - sh - w / 2, y, w, h, 1);
+  } else drawEye(0, 0, started ? W - Math.min(290, W * .6) : W, H, 0);
+});
+</script>
+</body>
+</html>
